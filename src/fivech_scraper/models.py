@@ -150,7 +150,7 @@ class JobReport(StrictModel):
     job_id: str
     run_id: str
     source_type: SourceType
-    status: Literal["running", "stopped", "completed"]
+    status: Literal["running", "stopped", "completed", "Network_error"]
     discovered_count: int = 0
     processed_count: int = 0
     success_count: int = 0

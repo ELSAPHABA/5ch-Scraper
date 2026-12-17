@@ -27,6 +27,12 @@ class FetchError(Exception):
     """Base error for fetching failures."""
 
 
+class NetworkError(FetchError):
+    def __init__(self, url: str) -> None:
+        self.url = url
+        super().__init__("Network_error")
+
+
 class UnavailableError(FetchError):
     """Target thread or board does not exist (404/410 or deleted)."""
 
@@ -142,16 +148,15 @@ class FiveChFetcher:
 
     def fetch_html(self, url: str) -> str:
         last_exc: Exception | None = None
-        for attempt in range(self.max_retries):
+        for attempt in range(self.max_retries + 1):
             self._wait_rate_limit()
             try:
                 resp = self.client.get(url)
             except httpx.TransportError as exc:
-                last_exc = exc
-                if attempt + 1 < self.max_retries:
+                if attempt < self.max_retries:
                     time.sleep(2**attempt)
                     continue
-                raise FetchError(f"Transport error fetching {url}: {exc}") from exc
+                raise NetworkError(url) from exc
 
             if resp.status_code in (404, 410):
                 raise UnavailableError(f"HTTP {resp.status_code} for {url}")

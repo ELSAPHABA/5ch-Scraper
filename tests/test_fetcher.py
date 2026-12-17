@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +10,49 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from fivech_scraper.api import run_job
 from fivech_scraper.fetcher import BlockedError, FiveChFetcher, UnavailableError
+from fivech_scraper.models import JobConfig
+
+
+@pytest.mark.parametrize("source", ["search", "direct-thread"])
+def test_network_failure_report(source, tmp_path, monkeypatch):
+    delays = []
+    monkeypatch.setattr("time.sleep", delays.append)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        raise httpx.ConnectError("offline")
+
+    args = {"keyword": "test"} if source == "search" else {
+        "urls": ["https://krsw.5ch.io/test/read.cgi/gamesm/1797219921/"]
+    }
+    config = JobConfig(source=source, output_dir=str(tmp_path), **args)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        report = run_job(config, fetcher=FiveChFetcher(request_delay=0, client=client))
+    assert len(requests) == 4
+    assert delays == [1, 2, 4]
+    assert report.status == "Network_error"
+    assert report.failure_count == 1
+    failure = json.loads(Path(report.failures_path).read_text(encoding="utf-8"))
+    assert failure["reason"] == "Network_error"
+    assert failure["url"] == str(requests[-1].url)
+
+
+def test_last_network_retry_recovers(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    attempts = 0
+
+    def handler(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 3:
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(200, text="ok")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert FiveChFetcher(request_delay=0, client=client).fetch_html("https://5ch.io/") == "ok"
 
 
 def test_httpx_normal_path_without_scrapling(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .fetcher import CaptchaDetectedError, FetchError, FiveChFetcher, UnavailableError
+from .fetcher import CaptchaDetectedError, FetchError, FiveChFetcher, NetworkError, UnavailableError
 from .models import (
     Checkpoint,
     FailureRecord,
@@ -136,6 +136,8 @@ def _collect_search_candidates(
                     FailureRecord(stage="search", url=url, reason=status_err, retryable=True),
                 )
                 break
+        except NetworkError:
+            raise
         except (FetchError, ParseError) as exc:
             append_jsonl(
                 failures_path,
@@ -274,7 +276,14 @@ def _run_with_checkpoint(
 
         # ponytail: sequential loop for single-process polite scraping; add async pool only if needed
         while True:
-            targets = _discover_targets(config, client, checkpoint, failures_path)
+            previous_page = checkpoint.last_page
+            try:
+                targets = _discover_targets(config, client, checkpoint, failures_path)
+            except NetworkError as exc:
+                append_jsonl(failures_path, FailureRecord(stage="search", url=exc.url, reason=str(exc)))
+                report.failure_count += 1
+                report.status = "Network_error"
+                break
             report.discovered_count += len(targets)
 
             for cand in targets:
@@ -351,7 +360,10 @@ def _run_with_checkpoint(
                     )
                     report.failure_count += 1
 
-            if not is_realtime:
+                    if isinstance(exc, NetworkError):
+                        report.status = "Network_error"
+
+            if not is_realtime or report.status == "Network_error":
                 break
             deadline = checkpoint.realtime_deadline_at
             if deadline is None or utc_now() >= deadline:
@@ -361,9 +373,13 @@ def _run_with_checkpoint(
             if utc_now() >= deadline:
                 break
 
-        checkpoint.status = "completed"
+        if report.status == "Network_error":
+            checkpoint.last_page = previous_page
+            checkpoint.status = "stopped"
+        else:
+            checkpoint.status = "completed"
+            report.status = "completed"
         _save_checkpoint(checkpoint, ckpt_path, db)
-        report.status = "completed"
         report.finished_at = utc_now()
         return report
     except Exception:
